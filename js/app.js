@@ -8,8 +8,8 @@ import { AVATAR_LIST, EMOTIONS, avatarHtml, avatarName, rankEmotions, resolveAva
 import { play, getVolume, setVolume } from './sound.js';
 import { createStore } from './store.js';
 import {
-  reduce, initialRoom, resolveQuestion, playersList, majority, cellKey, curKey,
-  BONUS_VALUE, ANSWER_MS, ANSWER_OPTIONS, gameSettings, isHost, categoriesFor,
+  reduce, initialRoom, resolveQuestion, playersList, cellKey, curKey,
+  BONUS_VALUE, ANSWER_MS, ANSWER_OPTIONS, MAX_PLAYERS, gameSettings, canManage, isLeader, categoriesFor,
 } from './engine.js';
 
 const appEl = document.getElementById('app');
@@ -42,7 +42,6 @@ const ui = {
   answerKey: '',
   bonusOpen: false,
   bonusDraft: null,
-  confirmEnd: false,
   fbConfigDraft: '',
   settingsOpen: false,
   settingsTab: 'sound',
@@ -101,6 +100,68 @@ function loadingHtml(msg) {
   return `<div class="loading"><div class="spinner">❄️</div><div>${esc(msg || 'Загружаем…')}</div></div>`;
 }
 
+// ---------- Музыка в категории «Угадай мелодию» ----------
+// Один аудиоплеер на страницу: перерисовка экрана не останавливает звук.
+const audioState = { el: null, src: '', key: '' };
+
+function audioKey() {
+  const cur = room?.current;
+  if (!cur || room?.status !== 'playing') return '';
+  return `${room.code || code}|${curKey(cur)}`;
+}
+
+function syncAudio(q) {
+  const key = q && q.audio ? audioKey() : '';
+  if (!key) {
+    if (audioState.el) { try { audioState.el.pause(); } catch { /* ignore */ } }
+    audioState.el = null;
+    audioState.src = '';
+    audioState.key = '';
+    return;
+  }
+  if (audioState.key !== key || audioState.src !== q.audio) {
+    if (audioState.el) { try { audioState.el.pause(); } catch { /* ignore */ } }
+    const el = new Audio(q.audio);
+    el.preload = 'auto';
+    el.addEventListener('play', updateAudioUi);
+    el.addEventListener('pause', updateAudioUi);
+    el.addEventListener('ended', updateAudioUi);
+    audioState.el = el;
+    audioState.src = q.audio;
+    audioState.key = key;
+  }
+  if (audioState.el) audioState.el.volume = Math.min(1, getVolume());
+}
+
+function updateAudioUi() {
+  const el = audioState.el;
+  const playing = !!el && !el.paused && !el.ended;
+  document.querySelectorAll('.audio-box').forEach((box) => {
+    if (box.dataset.audioKey !== audioState.key) return;
+    box.classList.toggle('playing', playing);
+  });
+}
+
+function audioTick() {
+  const el = audioState.el;
+  document.querySelectorAll('[data-audio-fill]').forEach((fill) => {
+    if (!el || !el.duration || !isFinite(el.duration)) { fill.style.width = '0%'; return; }
+    fill.style.width = Math.min(100, Math.max(0, (el.currentTime / el.duration) * 100)) + '%';
+  });
+}
+
+function audioBoxHtml(q) {
+  if (!q.audio) return '';
+  return `<div class="audio-box" data-audio-key="${esc(audioKey())}">
+    <div class="audio-ctrls">
+      <button type="button" class="audio-btn play" data-act="audio-play" title="Слушать" aria-label="Слушать">▶</button>
+      <button type="button" class="audio-btn" data-act="audio-pause" title="Пауза" aria-label="Пауза">⏸</button>
+      <button type="button" class="audio-btn" data-act="audio-stop" title="Стоп и в начало" aria-label="Стоп и в начало">■</button>
+    </div>
+    <div class="audio-bar"><div class="audio-fill" data-audio-fill></div></div>
+  </div>`;
+}
+
 // ---------- Персонажи и эмоции ----------
 
 // Эмоция игрока по текущему состоянию комнаты: ошибся — грустит, ответил верно — радуется.
@@ -155,13 +216,13 @@ function settingsHtml() {
       <div class="row gap"><button class="btn btn-soft btn-sm" data-act="test-sound">▶ Проверить звук</button></div>
     </div>`;
   } else if (tab === 'rules') {
-    const hostOk = isHost(room, pid);
+    const hostOk = canManage(room, pid);
     const canEdit = !!room && room.status !== 'finished' && hostOk;
-    const canTest = canEdit && room.status === 'lobby';
+    const canTest = canEdit;
     const st = gameSettings(room);
     let note = 'Условия игры можно менять, когда комната открыта и игра ещё не закончена.';
-    if (canEdit) note = 'Менять можно в любой момент, даже во время игры. Новое время сразу применяется: к текущему вопросу — если на нём ещё никто не отвечает или идёт отсчёт, и ко всем следующим. Время и подсказки меняются только с экрана игры (компьютер или ТВ).';
-    else if (room && room.status !== 'finished' && !hostOk) note = 'Время на ответ и подсказки меняет только экран игры (компьютер или ТВ).';
+    if (canEdit) note = 'Менять можно в любой момент, даже во время игры. Новое время сразу применяется: к текущему вопросу — если на нём ещё никто не отвечает или идёт отсчёт, и ко всем следующим. Условия меняют ведущий (на телефоне) и экран игры (компьютер или ТВ).';
+    else if (room && room.status !== 'finished' && !hostOk) note = 'Время на ответ, подсказки и тестовый режим меняет ведущий (на телефоне) или экран игры (компьютер или ТВ).';
     body = `<div class="set-block">
       <div class="set-row"><span>Время на ответ</span><b>${Math.round(st.answerMs / 1000)} сек</b></div>
       <div class="seg">${ANSWER_OPTIONS.map((v) => `<button class="seg-btn ${st.answerMs === v ? 'on' : ''}" data-act="set-answer-ms" data-v="${v}" ${canEdit ? '' : 'disabled'}>${v / 1000} сек</button>`).join('')}</div>
@@ -169,7 +230,7 @@ function settingsHtml() {
       <div class="seg"><button class="seg-btn ${st.hints ? 'on' : ''}" data-act="set-hints" data-v="1" ${canEdit ? '' : 'disabled'}>Вкл</button><button class="seg-btn ${!st.hints ? 'on' : ''}" data-act="set-hints" data-v="0" ${canEdit ? '' : 'disabled'}>Выкл</button></div>
       <div class="set-row"><span>Тестовый режим</span><b>${st.test ? 'Включён' : 'Выключен'}</b></div>
       <div class="seg"><button class="seg-btn ${!st.test ? 'on' : ''}" data-act="set-test" data-v="0" ${canTest ? '' : 'disabled'}>Выкл</button><button class="seg-btn ${st.test ? 'on' : ''}" data-act="set-test" data-v="1" ${canTest ? '' : 'disabled'}>Вкл</button></div>
-      <div class="set-hint">${st.test ? 'Тестовый режим включён: вопросы очень простые, для проверки.' : 'Тестовый режим включает очень простые вопросы для проверки. Переключать можно только до начала игры.'}</div>
+      <div class="set-hint">${st.test ? 'Тестовый режим включён: вопросы очень простые, для проверки.' : 'Тестовый режим включает очень простые вопросы для проверки.'} Переключать можно в любой момент; во время игры спросим подтверждение.</div>
       <div class="set-hint">${note}</div>
     </div>`;
   } else {
@@ -295,7 +356,6 @@ async function subscribeRoom(c) {
 async function onRoute() {
   const raw = location.hash.replace(/^#\/?/, '');
   const parts = raw.split('/').filter(Boolean);
-  ui.confirmEnd = false;
 
   if (parts[0] === 'host') {
     if (!parts[1]) {
@@ -337,10 +397,12 @@ async function dispatch(action) {
 function render() {
   if (!store) return;
   sfxOnState();
+  syncAudio(room?.status === 'playing' ? resolveQuestion(room) : null);
   const h = location.hash;
   if (h.startsWith('#/host')) renderHost();
   else if (h.startsWith('#/play/')) renderPhone();
   else renderLanding();
+  updateAudioUi();
   renderSettings();
 }
 
@@ -370,7 +432,7 @@ function renderLanding() {
         <div><b>💡</b> подсказка уменьшает приз вдвое, штраф прежний</div>
         <div><b>🙈</b> «сдаться» открывает ответ без штрафа</div>
         <div><b>🔒</b> секретный вопрос от игрока стоит ${BONUS_VALUE}</div>
-        <div><b>🏁</b> игру можно закончить досрочно голосованием</div>
+        <div><b>👑</b> ведущий — первый зашедший игрок: он начинает и заканчивает игру</div>
       </div>
       <div class="mode-note ${fb ? 'ok' : 'demo'}">${fb
         ? '🟢 Firebase подключён — телефоны заходят по QR-коду или коду комнаты.'
@@ -457,12 +519,10 @@ function renderHost() {
 
 function hostStatusHtml() {
   const n = playersList(room).length;
-  const votes = room.endVote || {};
-  const yes = Object.keys(votes.yes || {}).filter((k) => votes.yes[k]).length;
-  const need = majority(n);
+  const leader = room.players?.[room.leaderId];
   let left = '';
   if (room.status === 'lobby') {
-    left = `<span class="st-chip">👋 Лобби · игроков: ${n}</span><span class="st-note">Сканируйте QR-код телефоном и выбирайте персонажа</span>`;
+    left = `<span class="st-chip">👋 Лобби · игроков: ${n}</span>${leader ? `<span class="st-chip picker">👑 Ведущий: ${esc(leader.name)}</span>` : ''}<span class="st-note">Сканируйте QR-код телефоном и выбирайте персонажа</span>`;
   } else if (room.status === 'playing') {
     const cur = room.current;
     const p = room.players?.[room.pickerId];
@@ -477,11 +537,9 @@ function hostStatusHtml() {
       left = `<span class="st-chip">💡 Ответ на экране</span>`;
     }
   }
-  const right = room.status === 'playing' && yes > 0
-    ? `<span class="vote-chip">🗳 Закончить игру: ${yes} из ${need} голосов</span>`
-    : '';
+  const right = '';
   const st = gameSettings(room);
-  const timeChip = room.status !== 'finished' && isHost(room, pid)
+  const timeChip = room.status !== 'finished' && canManage(room, pid)
     ? `<button class="st-chip time-chip" data-act="open-settings-rules" title="Изменить время на ответ">⏱ ${Math.round(st.answerMs / 1000)} сек</button>`
     : '';
   return `<div class="st-left">${left}</div><div class="st-right">${right}${timeChip}</div>`;
@@ -563,6 +621,7 @@ function questionOverlayHtml(cur, q) {
       </div>
       ${qImg}
       <div class="q-question">${esc(q.q)}</div>
+      ${audioBoxHtml(q)}
       ${options}
       ${bonusNote}
       <div class="q-bottom">${bottom}</div>
@@ -611,10 +670,27 @@ function playersStripHtml() {
   </div>`).join('')}</div>`;
 }
 
+// Снежинки над кнопкой реванша: по одной на каждого игрока в комнате.
+// Горячая голубая — ведущий и те, кто нажал «Я остаюсь»; серые — ещё не решили или вышли.
+function stayCount() {
+  const list = playersList(room);
+  return list.filter((p) => p.id === room.leaderId || room.stay?.[p.id]).length;
+}
+
+function flakesHtml() {
+  const list = playersList(room);
+  const chars = ['❄', '❅', '❆'];
+  return `<div class="flakes" aria-label="Готовы к реваншу: ${stayCount()} из ${list.length}">${list.map((p, i) => {
+    const on = p.id === room.leaderId || room.stay?.[p.id];
+    return `<span class="flake ${on ? 'on' : ''}">${chars[i % chars.length]}</span>`;
+  }).join('')}</div>`;
+}
+
 function hostFinalHtml() {
   const list = [...playersList(room)].sort((a, b) => (b.score || 0) - (a.score || 0));
   const winner = list[0];
   const emos = rankEmotions(list.length);
+  const leader = room.players?.[room.leaderId];
   return `<div class="host final-screen">
     <div class="final-head">🎉 Игра окончена! 🎉</div>
     ${winner ? `<div class="final-winner">
@@ -626,10 +702,15 @@ function hostFinalHtml() {
     <div class="final-list">${list.map((p, i) => `<div class="final-row ${i === 0 ? 'first' : ''}">
       <span class="final-place">${['🥇', '🥈', '🥉'][i] || (i + 1) + '.'}</span>
       ${avatarHtml(p.avatar, emos[i])}
-      <span class="final-name">${esc(p.name)}</span>
+      <span class="final-name">${esc(p.name)}${p.id === room.leaderId ? ' <span class="role-tag">👑 Ведущий</span>' : ''}</span>
       <span class="final-score">${p.score || 0}</span>
     </div>`).join('')}</div>
-    <button class="btn btn-gold btn-xl" data-act="new-game">🔄 Новая игра</button>
+    <div class="final-rematch">
+      ${flakesHtml()}
+      <div class="flakes-label">Готовы к реваншу: ${stayCount()} из ${list.length}</div>
+      <div class="flakes-note">${leader ? `👑 Ведущий ${esc(leader.name)} запускает реванш со своего телефона` : 'Ждём ведущего'}</div>
+    </div>
+    <button class="btn btn-ghost" data-act="new-game">🆕 Новая комната</button>
     <canvas id="confetti"></canvas>
   </div>`;
 }
@@ -694,6 +775,11 @@ function renderPhone() {
   }
   const me = room.players?.[pid];
   if (!me) {
+    const sp = room.spectators?.[pid];
+    if (sp) {
+      appEl.innerHTML = `<div class="phone">${phoneHeaderHtml(sp)}${spectatorHtml()}</div>`;
+      return;
+    }
     if (room.status === 'finished') {
       appEl.innerHTML = `<div class="phone"><div class="card final-card">
         <div class="final-emoji">🎉</div>
@@ -719,6 +805,20 @@ function phoneHeaderHtml(me) {
     <button class="gear-btn" data-act="open-settings" title="Настройки" aria-label="Настройки">⚙️</button>
     <div class="p-me">${avatarHtml(me.avatar, currentEmotion(me.id))}<span class="p-me-name">${esc(me.name)}</span><span class="p-me-score">${me.score || 0}</span></div>
   </header>`;
+}
+
+function spectatorHtml() {
+  const playing = room.status === 'playing';
+  return `<main class="p-main">
+    <div class="card">
+      <h2>👀 Ты зритель</h2>
+      <p class="sub">${playing
+        ? 'Игра уже началась, поэтому ты смотришь со стороны. Когда ведущий запустит следующий раунд (реванш), ты станешь игроком, если будет место.'
+        : 'Игра закончилась. Когда ведущий запустит реванш, ты станешь игроком, если будет место.'}</p>
+      <p class="sub">Смотри на большой экран.</p>
+      <button class="btn btn-ghost btn-sm" data-act="leave-room">Покинуть комнату</button>
+    </div>
+  </main>`;
 }
 
 function joinScreenHtml() {
@@ -757,19 +857,25 @@ function lobbyHtml(me) {
       <button class="btn btn-soft" data-act="bonus-new">✏️ Придумать вопрос</button>`;
   }
 
+  const amLeader = isLeader(room, pid);
+  const leader = room.players?.[room.leaderId];
   return `<main class="p-main">
     <div class="card">
       <h2>Лобби</h2>
-      <p class="sub">В комнате: ${list.length}. Когда все готовы — жми «Начать игру». Присоединиться можно и по ходу.</p>
-      <div class="plist">${list.map((p) => `<div class="prow">
+      <p class="sub">В комнате: ${list.length} из ${MAX_PLAYERS}. Ведущий — первый зашедший игрок; он начинает игру и меняет условия. Кто зайдёт после старта, станет зрителем.</p>
+      <div class="plist">${list.map((p) => `<div class="prow ${p.id === room.leaderId ? 'is-leader' : ''}">
         ${avatarHtml(p.avatar, 'neutral')}
-        <span class="prow-name">${esc(p.name)}${p.id === pid ? ' <i>это ты</i>' : ''}</span>
+        <span class="prow-name">${esc(p.name)}${p.id === pid ? ' <i>это ты</i>' : ''}${p.id === room.leaderId ? ' <span class="role-tag">👑 Ведущий</span>' : ''}</span>
         ${room.bonus?.[p.id] ? '<span class="prow-secret" title="Секретный вопрос добавлен">🔒</span>' : ''}
-        ${p.id !== pid ? `<button class="x-btn" data-act="kick" data-target="${esc(p.id)}" title="Убрать игрока">✕</button>` : ''}
+        ${amLeader && p.id !== pid ? `<button class="role-btn" data-act="make-leader" data-target="${esc(p.id)}" title="Передать права ведущего игроку ${esc(p.name)}">👑</button>` : ''}
+        ${amLeader && p.id !== pid ? `<button class="x-btn" data-act="kick" data-target="${esc(p.id)}" title="Убрать игрока">✕</button>` : ''}
       </div>`).join('')}</div>
+      ${amLeader ? '<p class="sub">Нажми 👑 рядом с игроком, чтобы передать права ведущего. ✕ убирает игрока из лобби.</p>' : ''}
       <div><button class="btn btn-ghost btn-sm" data-act="leave">Покинуть комнату</button></div>
     </div>
-    <button class="btn btn-gold btn-xl" data-act="start">🚀 Начать игру</button>
+    ${amLeader
+      ? '<button class="btn btn-gold btn-xl" data-act="start">🚀 Начать игру</button>'
+      : `<div class="note">👑 Игру начнёт ведущий — ${esc(leader?.name || '…')}. Подготовь секретный вопрос!</div>`}
     <div class="card">
       <h2>🔒 Секретный вопрос от тебя <span class="badge">${BONUS_VALUE}</span></h2>
       ${bonusBlock}
@@ -802,7 +908,10 @@ function bonusFormHtml(existing) {
 function playHtml(me) {
   const cur = room.current;
   const main = cur ? questionHtml(cur, me) : pickOrWaitHtml(me);
-  return `<main class="p-main">${main}${voteHtml(me)}</main>`;
+  const lead = isLeader(room, pid)
+    ? '<div class="vote-zone"><button class="link-btn" data-act="finish">🏁 Закончить игру</button></div>'
+    : '';
+  return `<main class="p-main">${main}${lead}</main>`;
 }
 
 function pickOrWaitHtml(me) {
@@ -931,42 +1040,33 @@ function questionHtml(cur, me) {
   }
 
   const qImg = q.img ? `<div class="q-img-wrap"><img class="q-img" src="${esc(q.img)}" alt="Кадр из фильма" loading="eager"></div>` : '';
-  return `<div class="q-card-p">${head}<div class="q-text-p">${esc(q.q)}</div>${qImg}${optionsHtml}${body}</div>`;
-}
-
-function voteHtml(me) {
-  if (room.status !== 'playing') return '';
-  const votes = room.endVote || {};
-  const yes = Object.keys(votes.yes || {}).filter((k) => votes.yes[k]);
-  const no = Object.keys(votes.no || {}).filter((k) => votes.no[k]);
-  const n = playersList(room).length;
-  const need = majority(n);
-
-  if (yes.length === 0) {
-    if (ui.confirmEnd) {
-      return `<div class="vote-zone"><div class="vote-ask">
-        <div>Закончить игру прямо сейчас и показать итоги?</div>
-        <div class="row gap"><button class="btn btn-red btn-sm" data-act="end-yes">Да, закончить</button><button class="btn btn-ghost btn-sm" data-act="end-cancel">Отмена</button></div>
-      </div></div>`;
-    }
-    return `<div class="vote-zone"><button class="link-btn" data-act="end-ask">🏁 Закончить игру досрочно</button></div>`;
-  }
-
-  const iYes = !!votes.yes?.[pid];
-  const iNo = !!votes.no?.[pid];
-  return `<div class="vote-zone"><div class="vote-box">
-    <div class="vote-title">🏁 Закончить игру? <span>${yes.length} из ${need} голосов${no.length ? ` · против: ${no.length}` : ''}</span></div>
-    <div class="row gap">
-      <button class="btn ${iYes ? 'btn-gold' : 'btn-soft'} btn-sm" data-act="end-yes" ${iYes ? 'disabled' : ''}>За</button>
-      <button class="btn ${iNo ? 'btn-red' : 'btn-ghost'} btn-sm" data-act="end-no" ${iNo ? 'disabled' : ''}>Против</button>
-    </div>
-  </div></div>`;
+  return `<div class="q-card-p">${head}<div class="q-text-p">${esc(q.q)}</div>${qImg}${audioBoxHtml(q)}${optionsHtml}${body}</div>`;
 }
 
 function phoneFinalHtml(me) {
   const list = [...playersList(room)].sort((a, b) => (b.score || 0) - (a.score || 0));
   const winner = list[0];
   const emos = rankEmotions(list.length);
+  const amLeader = isLeader(room, pid);
+  const iStay = !!room.stay?.[pid];
+  const n = playersList(room).length;
+  let actions = '';
+  if (amLeader) {
+    actions = `<div class="final-actions">
+      ${flakesHtml()}
+      <div class="flakes-label">Готовы к реваншу: ${stayCount()} из ${n}</div>
+      <button class="btn btn-gold btn-xl" data-act="rematch">🔄 Перезапустить с теми же игроками</button>
+      <button class="btn btn-ghost" data-act="leave-room">🚪 Выйти</button>
+      <p class="sub center">Если нажать «Выйти», ведущим станет следующий игрок, который остался в комнате, — и он сможет запустить реванш.</p>
+    </div>`;
+  } else {
+    actions = `<div class="final-actions">
+      ${iStay
+        ? '<div class="note ok">✋ Ты остаёшься — ждём ведущего. Если передумаешь, нажми «Выйти».</div>'
+        : '<button class="btn btn-gold btn-xl" data-act="stay">✋ Я остаюсь</button>'}
+      <button class="btn btn-ghost" data-act="leave-room">🚪 Выйти</button>
+    </div>`;
+  }
   return `<main class="p-main">
     <div class="card final-card">
       <div class="final-emoji">🎉</div>
@@ -975,11 +1075,12 @@ function phoneFinalHtml(me) {
       <div class="final-list">${list.map((p, i) => `<div class="final-row ${p.id === pid ? 'me' : ''} ${i === 0 ? 'first' : ''}">
         <span class="final-place">${i + 1}</span>
         ${avatarHtml(p.avatar, emos[i])}
-        <span class="final-name">${esc(p.name)}${p.id === pid ? ' <i>ты</i>' : ''}</span>
+        <span class="final-name">${esc(p.name)}${p.id === pid ? ' <i>ты</i>' : ''}${p.id === room.leaderId ? ' <span class="role-tag">👑</span>' : ''}</span>
         <span class="final-score">${p.score || 0}</span>
       </div>`).join('')}</div>
       <p class="sub center">Спасибо за игру! 🥂</p>
     </div>
+    ${actions}
   </main>`;
 }
 
@@ -1086,10 +1187,16 @@ async function handleClick(el) {
       if (!room) break;
       await dispatch({ type: 'SET_SETTINGS', pid, answerMs: gameSettings(room).answerMs, hints: el.dataset.v === '1', test: gameSettings(room).test });
       break;
-    case 'set-test':
+    case 'set-test': {
       if (!room) break;
-      await dispatch({ type: 'SET_SETTINGS', pid, answerMs: gameSettings(room).answerMs, hints: gameSettings(room).hints, test: el.dataset.v === '1' });
+      const next = el.dataset.v === '1';
+      const st = gameSettings(room);
+      if (next === st.test) break;
+      // Во время игры смена вопросов — важное решение, поэтому спрашиваем подтверждение.
+      if (room.status !== 'lobby' && !confirm('Ты уверен, что хочешь переключить тестовый режим во время игры? Вопросы сменятся, а текущий вопрос закроется без штрафа.')) break;
+      await dispatch({ type: 'SET_SETTINGS', pid, answerMs: st.answerMs, hints: st.hints, test: next });
       break;
+    }
     case 'test-sound':
       play('correct');
       break;
@@ -1107,10 +1214,52 @@ async function handleClick(el) {
       await dispatch({ type: 'KICK', pid, target });
       break;
     }
+    case 'make-leader': {
+      const target = el.dataset.target;
+      const tp = room?.players?.[target];
+      if (!tp) break;
+      if (!confirm(`Передать права ведущего игроку ${tp.name}?`)) break;
+      await dispatch({ type: 'SET_LEADER', pid, target });
+      break;
+    }
     case 'leave':
-      if (!confirm('Выйти из комнаты?')) break;
+    case 'leave-room':
+      if (!confirm('Выйти из игры?')) break;
       await dispatch({ type: 'LEAVE', pid });
       location.hash = '#/';
+      break;
+    case 'stay':
+      await dispatch({ type: 'STAY', pid });
+      break;
+    case 'rematch':
+      await dispatch({ type: 'REMATCH', pid });
+      break;
+    case 'finish':
+      if (!confirm('Закончить игру прямо сейчас и показать итоги?')) break;
+      await dispatch({ type: 'FINISH', pid });
+      break;
+    case 'audio-play': {
+      const elAudio = audioState.el;
+      if (!elAudio) break;
+      if (elAudio.ended || (elAudio.duration && elAudio.currentTime >= elAudio.duration - 0.05)) {
+        try { elAudio.currentTime = 0; } catch { /* ignore */ }
+      }
+      elAudio.volume = Math.min(1, getVolume());
+      const pr = elAudio.play();
+      if (pr && pr.catch) pr.catch(() => toast('Нажми ▶ ещё раз, чтобы включить звук'));
+      updateAudioUi();
+      break;
+    }
+    case 'audio-pause':
+      if (audioState.el) { audioState.el.pause(); updateAudioUi(); }
+      break;
+    case 'audio-stop':
+      if (audioState.el) {
+        audioState.el.pause();
+        try { audioState.el.currentTime = 0; } catch { /* ignore */ }
+        audioTick();
+        updateAudioUi();
+      }
       break;
     case 'bonus-new':
       ui.bonusOpen = true;
@@ -1171,21 +1320,6 @@ async function handleClick(el) {
     case 'continue':
       await dispatch({ type: 'CONTINUE', pid });
       break;
-    case 'end-ask':
-      ui.confirmEnd = true;
-      render();
-      break;
-    case 'end-cancel':
-      ui.confirmEnd = false;
-      render();
-      break;
-    case 'end-yes':
-      ui.confirmEnd = false;
-      await dispatch({ type: 'NOMINATE_END', pid });
-      break;
-    case 'end-no':
-      await dispatch({ type: 'VOTE_END', pid, value: false });
-      break;
     case 'save-fb':
       saveFbConfig();
       break;
@@ -1233,6 +1367,7 @@ function onDelegatedInput(e) {
   } else if (k === 'volume') {
     ui.volume = Math.max(0, Math.min(100, Math.round(Number(el.value) || 0)));
     setVolume(ui.volume / 100);
+    if (audioState.el) audioState.el.volume = Math.min(1, getVolume());
     const lab = modalEl && modalEl.querySelector('[data-vol-label]');
     if (lab) lab.textContent = ui.volume + '%';
   }
@@ -1285,6 +1420,8 @@ function tick() {
     const at = Number(el.dataset.toastAt || 0);
     el.classList.toggle('hide', now - at > 4500);
   });
+
+  audioTick();
 }
 
 // ---------- Запуск ----------

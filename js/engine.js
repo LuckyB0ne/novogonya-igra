@@ -7,6 +7,7 @@ import { CATEGORIES, TEST_CATEGORIES, VALUES } from './questions.js';
 
 export { VALUES };
 export const BONUS_VALUE = 500; // цена секретного вопроса от игрока
+export const MAX_PLAYERS = 8; // больше игроков в комнату не помещается (остальные заходят зрителями)
 export const ANSWER_MS = 25000; // сколько секунд даётся на ответ после нажатия
 export const ANSWER_OPTIONS = [15000, 25000, 45000, 60000]; // варианты времени на ответ в настройках
 const DEFAULT_SETTINGS = { answerMs: ANSWER_MS, hints: true, test: false };
@@ -149,30 +150,43 @@ export function initialRoom(code, now, hostId = null) {
   return {
     v: 1,
     code,
-    hostId: hostId || null, // устройство, которое открыло экран игры; только оно меняет условия игры
+    hostId: hostId || null, // устройство, которое открыло экран игры (компьютер или ТВ)
+    leaderId: null, // ведущий — первый игрок, который зашёл; админ игры
     status: 'lobby', // lobby | playing | finished
     createdAt: now,
     startedAt: null,
     finishedAt: null,
     players: {},
+    spectators: {}, // кто зашёл после начала раунда: { id, name, avatar, joinedAt }
     pickerId: null,
     cells: {}, // "кат-ряд": { won: pid | null }
     bonus: {}, // pid: { q, options: [4], correct }
     usedBonus: {}, // pid: { won: pid | null }
     current: null,
-    endVote: { yes: {}, no: {} },
+    stay: {}, // pid: true — игрок нажал «Я остаюсь» после финала
     lastResult: null,
     settings: { ...DEFAULT_SETTINGS }, // условия игры: время на ответ и подсказки
   };
 }
 
-// Может ли это устройство менять условия игры.
-// Да — экрану игры (создателю комнаты или любому устройству, которое не входит в игру как игрок),
+// Может ли это устройство менять условия игры как экран игры.
+// Да — экрану игры (создателю комнаты или любому устройству, которое не входит в игру как игрок или зритель),
 // а также в старых комнатах без hostId.
 export function isHost(room, pid) {
   if (!room) return false;
   if (!room.hostId || room.hostId === pid) return true;
-  return !room.players?.[pid];
+  return !room.players?.[pid] && !room.spectators?.[pid];
+}
+
+// Ведущий — роль игрока (первый зашедший). Он начинает и заканчивает игру, меняет условия,
+// передаёт роль и запускает реванш.
+export function isLeader(room, pid) {
+  return !!room && !!pid && room.leaderId === pid && !!room.players?.[pid];
+}
+
+// Кто может менять условия игры: ведущий или экран игры (компьютер/ТВ).
+export function canManage(room, pid) {
+  return isLeader(room, pid) || isHost(room, pid);
 }
 
 // Условия игры из комнаты (со значениями по умолчанию для старых комнат).
@@ -201,6 +215,34 @@ export function nextPicker(room, fromId) {
   const i = list.findIndex((p) => p.id === fromId);
   if (i === -1) return list[0].id;
   return list[(i + 1) % list.length].id;
+}
+
+// Следующий игрок после ушедшего (по порядку входа); если ушедший был последним — первый.
+export function nextLeaderAfter(room, fromId) {
+  const list = playersList(room);
+  if (list.length <= 1) return list.length && list[0].id !== fromId ? list[0].id : null;
+  const i = list.findIndex((p) => p.id === fromId);
+  if (i === -1) return list[0].id;
+  return list[(i + 1) % list.length].id;
+}
+
+// Если ведущего нет (старая комната или он вышел), ведущим становится первый по порядку входа.
+function ensureLeader(s) {
+  const list = playersList(s);
+  if (!list.length) { s.leaderId = null; return; }
+  if (!s.leaderId || !s.players?.[s.leaderId]) s.leaderId = list[0].id;
+}
+
+// Зрители становятся игроками, если есть место (при старте реванша).
+function promoteSpectators(s, now) {
+  s.spectators = s.spectators || {};
+  const specs = Object.values(s.spectators).sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+  for (const sp of specs) {
+    if (playersList(s).length >= MAX_PLAYERS) break;
+    s.players[sp.id] = { id: sp.id, name: sp.name, avatar: sp.avatar, score: 0, joinedAt: sp.joinedAt || now };
+    delete s.spectators[sp.id];
+  }
+  ensureLeader(s);
 }
 
 export function majority(n) {
@@ -248,6 +290,7 @@ export function resolveQuestion(room) {
     hint: q.hint || null,
           value: VALUES[cur.row],
       img: q.img || null,
+      audio: q.audio || null,
       isBonus: false,
     emoji: cat.emoji,
     cat: cat.name,
@@ -306,20 +349,7 @@ function finish(s, now) {
   s.current = null;
   s.pickerId = null;
   s.lastResult = null;
-  s.endVote = { yes: {}, no: {} };
-}
-
-function votesFor(s) {
-  return Object.values(s.endVote?.yes || {}).filter(Boolean).length;
-}
-
-function finishIfVoted(s, now) {
-  const n = playersList(s).length;
-  if (n > 0 && votesFor(s) >= majority(n)) {
-    finish(s, now);
-    return true;
-  }
-  return false;
+  s.stay = {};
 }
 
 // ---------- Главный редьюсер ----------
@@ -332,33 +362,89 @@ export function reduce(room, action, now) {
 
   switch (action.type) {
     case 'JOIN': {
-      if (room.status === 'finished') return undefined;
       const name = String(action.name || '').trim().slice(0, 16);
       if (!pid || !name) return undefined;
       const avatar = String(action.avatar || 'santa').slice(0, 16);
       s.players = s.players || {};
+      s.spectators = s.spectators || {};
       s.bonus = s.bonus || {};
       if (s.players[pid]) {
         s.players[pid].name = name;
         s.players[pid].avatar = avatar;
-      } else {
+        ensureLeader(s);
+        return s;
+      }
+      if (s.spectators[pid]) {
+        s.spectators[pid].name = name;
+        s.spectators[pid].avatar = avatar;
+        return s;
+      }
+      if (room.status === 'lobby') {
+        if (playersList(s).length >= MAX_PLAYERS) return undefined; // в лобби нет места
         s.players[pid] = { id: pid, name, avatar, score: 0, joinedAt: now };
+        ensureLeader(s); // первый зашедший становится ведущим
+      } else {
+        // Игра уже идёт или закончилась — новый участник становится зрителем.
+        s.spectators[pid] = { id: pid, name, avatar, joinedAt: now };
       }
       return s;
     }
 
     case 'LEAVE': {
-      if (room.status !== 'lobby' || !room.players?.[pid]) return undefined;
-      delete s.players[pid];
-      if (s.bonus) delete s.bonus[pid];
-      return s;
+      if (room.players?.[pid]) {
+        const wasLeader = room.leaderId === pid;
+        const nextL = wasLeader ? nextLeaderAfter(room, pid) : null;
+        const nextP = nextPicker(room, pid);
+        delete s.players[pid];
+        if (s.bonus) delete s.bonus[pid];
+        if (s.usedBonus) delete s.usedBonus[pid];
+        if (s.stay) delete s.stay[pid];
+        const cur = s.current;
+        if (cur) {
+          if (cur.wrong) delete cur.wrong[pid];
+          if (cur.buzzedBy === pid && cur.phase === 'answering') {
+            // Отвечавший вышел — вопрос снова открыт для остальных.
+            s.current.phase = 'open';
+            s.current.buzzedBy = null;
+            s.current.deadline = null;
+            s.current.hintUsed = false;
+            if (!anyEligible(s)) {
+              s.current.phase = 'reveal';
+              s.current.outcome = 'giveup';
+              markDone(s, null);
+            }
+          }
+        }
+        if (s.pickerId === pid) s.pickerId = s.players?.[nextP] ? nextP : (playersList(s)[0]?.id || null);
+        if (wasLeader) s.leaderId = nextL && s.players?.[nextL] ? nextL : (playersList(s)[0]?.id || null);
+        else ensureLeader(s);
+        if (s.status === 'playing' && playersList(s).length === 0) finish(s, now);
+        return s;
+      }
+      if (room.spectators?.[pid]) {
+        delete s.spectators[pid];
+        return s;
+      }
+      return undefined;
     }
 
     case 'KICK': {
       const target = action.target;
-      if (room.status !== 'lobby' || !room.players?.[pid] || !room.players?.[target]) return undefined;
+      if (room.status !== 'lobby' || !isLeader(room, pid) || target === pid) return undefined;
+      if (!room.players?.[target]) return undefined;
       delete s.players[target];
       if (s.bonus) delete s.bonus[target];
+      if (s.spectators && s.spectators[target]) delete s.spectators[target];
+      ensureLeader(s);
+      return s;
+    }
+
+    case 'SET_LEADER': {
+      // Передать права ведущего другому игроку можно только до начала игры.
+      const target = action.target;
+      if (room.status !== 'lobby' || !isLeader(room, pid)) return undefined;
+      if (!room.players?.[target] || target === pid) return undefined;
+      s.leaderId = target;
       return s;
     }
 
@@ -384,12 +470,17 @@ export function reduce(room, action, now) {
 
     case 'SET_SETTINGS': {
       if (room.status === 'finished') return undefined;
-      if (!isHost(room, pid)) return undefined; // время меняет только экран игры
+      if (!canManage(room, pid)) return undefined; // условия меняет ведущий или экран игры
       const answerMs = Number(action.answerMs);
       if (!ANSWER_OPTIONS.includes(answerMs)) return undefined;
       const test = action.test === true;
-      // Тестовый режим можно переключить только до начала игры, чтобы не подменить вопросы на ходу.
-      if (test !== gameSettings(room).test && room.status !== 'lobby') return undefined;
+      const testChanged = test !== gameSettings(room).test;
+      // Тестовый режим можно переключить и во время игры (подтверждение спрашивает интерфейс).
+      // Чтобы не подменить вопрос на ходу, текущий вопрос сбрасывается без штрафа.
+      if (testChanged && s.current) {
+        s.current = null;
+        s.lastResult = null;
+      }
       s.settings = { answerMs, hints: action.hints !== false, test };
       // Если кто-то уже отвечает — пересчитываем таймер: прошедшее время остаётся, остаток берётся из нового лимита.
       const cur = s.current;
@@ -403,8 +494,9 @@ export function reduce(room, action, now) {
     }
 
     case 'START': {
-      if (room.status !== 'lobby' || !room.players?.[pid]) return undefined;
-      const list = playersList(room);
+      if (room.status !== 'lobby' || !isLeader(room, pid)) return undefined;
+      promoteSpectators(s, now);
+      const list = playersList(s);
       if (!list.length) return undefined;
       s.status = 'playing';
       s.startedAt = now;
@@ -412,7 +504,7 @@ export function reduce(room, action, now) {
       s.cells = {};
       s.usedBonus = {};
       s.current = null;
-      s.endVote = { yes: {}, no: {} };
+      s.stay = {};
       s.lastResult = null;
       return s;
     }
@@ -424,7 +516,6 @@ export function reduce(room, action, now) {
         if (s.players[s.pickerId]) return undefined; // ход не твой
         s.pickerId = pid;
       }
-      s.endVote = { yes: {}, no: {} };
       s.lastResult = null;
 
       if (action.bonusOwner) {
@@ -607,39 +698,41 @@ export function reduce(room, action, now) {
       if (room.status !== 'playing' || !room.current || room.current.phase !== 'reveal' || !room.players?.[pid]) return undefined;
       s.current = null;
       s.lastResult = null;
-      s.endVote = { yes: {}, no: {} };
       if (boardComplete(s)) finish(s, now);
       return s;
     }
 
-    case 'NOMINATE_END': {
-      if (room.status !== 'playing' || !room.players?.[pid]) return undefined;
-      s.endVote = s.endVote || {};
-      s.endVote.yes = s.endVote.yes || {};
-      s.endVote.no = s.endVote.no || {};
-      delete s.endVote.no[pid];
-      s.endVote.yes[pid] = true;
-      finishIfVoted(s, now);
+    case 'FINISH': {
+      // Досрочно закончить игру может только ведущий.
+      if (room.status !== 'playing' || !isLeader(room, pid)) return undefined;
+      finish(s, now);
       return s;
     }
 
-    case 'VOTE_END': {
-      if (room.status !== 'playing' || !room.players?.[pid]) return undefined;
-      s.endVote = s.endVote || {};
-      s.endVote.yes = s.endVote.yes || {};
-      s.endVote.no = s.endVote.no || {};
-      if (action.value) {
-        delete s.endVote.no[pid];
-        s.endVote.yes[pid] = true;
-        finishIfVoted(s, now);
-      } else {
-        delete s.endVote.yes[pid];
-        s.endVote.no[pid] = true;
-        const n = playersList(s).length;
-        if (Object.values(s.endVote.no).filter(Boolean).length >= majority(n)) {
-          s.endVote = { yes: {}, no: {} }; // большинство против — голосование отменено
-        }
-      }
+    case 'STAY': {
+      // «Я остаюсь» после финала: игрок ждёт реванш.
+      if (room.status !== 'finished' || !room.players?.[pid]) return undefined;
+      s.stay = s.stay || {};
+      s.stay[pid] = true;
+      return s;
+    }
+
+    case 'REMATCH': {
+      // Реванш с теми же игроками: счёт и доска обнуляются, зрители садятся играть, если есть место.
+      if (room.status !== 'finished' || !isLeader(room, pid)) return undefined;
+      promoteSpectators(s, now);
+      const list = playersList(s);
+      if (!list.length) return undefined;
+      for (const p of list) p.score = 0;
+      s.status = 'playing';
+      s.startedAt = now;
+      s.finishedAt = null;
+      s.pickerId = list[0].id;
+      s.cells = {};
+      s.usedBonus = {};
+      s.current = null;
+      s.stay = {};
+      s.lastResult = null;
       return s;
     }
 
