@@ -363,7 +363,7 @@ function renderLanding() {
       <div class="rules-mini">
         <div><b>+</b> верный ответ приносит цену вопроса</div>
         <div><b>−</b> неверный — снимает ту же сумму</div>
-        <div><b>💡</b> подсказка уменьшает приз и штраф вдвое</div>
+        <div><b>💡</b> подсказка уменьшает приз вдвое, штраф прежний</div>
         <div><b>🙈</b> «сдаться» открывает ответ без штрафа</div>
         <div><b>🔒</b> секретный вопрос от игрока стоит ${BONUS_VALUE}</div>
         <div><b>🏁</b> игру можно закончить досрочно голосованием</div>
@@ -515,11 +515,11 @@ function questionOverlayHtml(cur, q) {
     const b = room.players?.[cur.buzzedBy];
     bottom = `<div class="q-answerer">${avatarHtml(b?.avatar || DEFAULT_AVATAR, 'neutral', 'xl')}<span class="q-answerer-name">${esc(b?.name || '')} отвечает…</span></div>
       <div class="timer"><div class="timer-bar" data-timer data-deadline="${cur.deadline || 0}" data-total="${cur.answerMs || ANSWER_MS}"></div></div>
-      ${cur.hintUsed ? '<div class="q-hintnote">💡 Использована подсказка (−50%)</div>' : ''}`;
+      ${cur.hintUsed ? '<div class="q-hintnote">💡 Использована подсказка (−50% к призу)</div>' : ''}`;
   } else if (cur.phase === 'reveal') {
     const correctText = q.isBonus ? q.options[q.correct] : q.answers[0];
     const b = room.players?.[cur.buzzedBy];
-    const avaEmo = cur.outcome === 'correct' ? 'joy' : cur.outcome === 'wrong' ? 'sad' : 'neutral';
+    const avaEmo = cur.outcome === 'correct' ? 'joy' : cur.outcome === 'wrong' || cur.awarded < 0 ? 'sad' : 'neutral';
     let chip = '';
     if (cur.outcome === 'correct') {
       const w = b;
@@ -527,7 +527,7 @@ function questionOverlayHtml(cur, q) {
     } else if (cur.outcome === 'wrong') {
       chip = `<span class="chip bad">😬 Неверно</span>`;
     } else if (cur.outcome === 'timeout') {
-      chip = `<span class="chip warn">⏰ Время вышло</span>`;
+      chip = `<span class="chip warn">⏰ Время вышло${cur.awarded < 0 ? ` · ${cur.awarded}` : ''}</span>`;
     } else {
       chip = `<span class="chip warn">🙈 Сдались</span>`;
     }
@@ -893,7 +893,7 @@ function questionHtml(cur, me) {
         </form>`;
       }
       const hintBtn = q.hint && !cur.hintUsed && gameSettings(room).hints ? `<button class="btn btn-soft btn-sm" data-act="hint">💡 Подсказка (−50%)</button>` : '';
-      const hintBox = cur.hintUsed && q.hint ? `<div class="hint-box">💡 ${esc(q.hint)}<div class="hint-note">Приз и штраф за этот вопрос уменьшены вдвое</div></div>` : '';
+      const hintBox = cur.hintUsed && q.hint ? `<div class="hint-box">💡 ${esc(q.hint)}<div class="hint-note">Приз за этот вопрос уменьшен вдвое, штраф — полная цена</div></div>` : '';
       body = `<div class="you-answer">${timer}${fields}${hintBox}
         <div class="row gap wrap"><button class="btn btn-ghost btn-sm" data-act="giveup">🙈 Сдаться</button>${hintBtn}</div>
       </div>`;
@@ -908,7 +908,7 @@ function questionHtml(cur, me) {
   } else {
     const correctText = q.isBonus ? q.options[q.correct] : q.answers[0];
     const b = room.players?.[cur.buzzedBy];
-    const avaEmo = cur.outcome === 'correct' ? 'joy' : cur.outcome === 'wrong' ? 'sad' : 'neutral';
+    const avaEmo = cur.outcome === 'correct' ? 'joy' : cur.outcome === 'wrong' || cur.awarded < 0 ? 'sad' : 'neutral';
     let chip = '';
     if (cur.outcome === 'correct') {
       const w = b;
@@ -916,7 +916,7 @@ function questionHtml(cur, me) {
     } else if (cur.outcome === 'wrong') {
       chip = `<div class="res bad">😬 Неверно${cur.lastAnswer ? `: «${esc(cur.lastAnswer)}»` : ''}</div>`;
     } else if (cur.outcome === 'timeout') {
-      chip = `<div class="res warn">⏰ Время вышло</div>`;
+      chip = `<div class="res warn">⏰ Время вышло${cur.awarded < 0 ? ` — штраф ${cur.awarded}` : ''}</div>`;
     } else {
       chip = `<div class="res warn">🙈 Сдались — без штрафа</div>`;
     }
@@ -1252,11 +1252,19 @@ function tick() {
 
   const cur = room?.current;
   if (room && room.status === 'playing' && cur && cur.phase === 'answering' && cur.deadline) {
-    if (now > cur.deadline + 300) {
+    const iAnswer = cur.buzzedBy === pid;
+    // Отвечающий телефон присылает набранный текст. Остальные ждут его и только потом закрывают вопрос.
+    if (now > cur.deadline + (iAnswer ? 300 : 1500)) {
       const k = curKey(cur) + ':' + cur.deadline;
       if (lastTimeoutKey !== k) {
         lastTimeoutKey = k;
-        dispatch({ type: 'TIMEOUT', pid });
+        const text = iAnswer ? ui.answerDraft.trim() : '';
+        dispatch({ type: 'TIMEOUT', pid, text }).then((res) => {
+          if (iAnswer && res && res.committed) {
+            ui.answerDraft = '';
+            ui.answerKey = '';
+          }
+        });
       }
     }
   }

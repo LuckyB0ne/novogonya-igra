@@ -481,15 +481,16 @@ export function reduce(room, action, now) {
         answerLabel = text;
       }
 
-      const factor = s.current.hintUsed ? 0.5 : 1;
-      const delta = Math.round(q.value * factor);
+      // Подсказка уменьшает только приз. Штраф за неверный ответ — всегда полная цена вопроса.
+      const award = s.current.hintUsed ? Math.round(q.value * 0.5) : q.value;
+      const penalty = q.value;
       const p = s.players[pid];
 
       if (correct) {
-        p.score = (p.score || 0) + delta;
+        p.score = (p.score || 0) + award;
         s.current.phase = 'reveal';
         s.current.outcome = 'correct';
-        s.current.awarded = delta;
+        s.current.awarded = award;
         s.current.lastAnswer = answerLabel;
         s.current.deadline = null;
         s.pickerId = pid;
@@ -498,11 +499,11 @@ export function reduce(room, action, now) {
       }
 
       // Неверный ответ: штраф, игрок выбывает из этого вопроса, кнопка снова открывается.
-      p.score = (p.score || 0) - delta;
+      p.score = (p.score || 0) - penalty;
       s.current.wrong = s.current.wrong || {};
       s.current.wrong[pid] = true;
       s.current.lastAnswer = answerLabel;
-      s.lastResult = { pid, name: p.name, avatar: p.avatar, delta: -delta, text: answerLabel, at: now };
+      s.lastResult = { pid, name: p.name, avatar: p.avatar, delta: -penalty, text: answerLabel, at: now };
 
       if (anyEligible(s)) {
         s.current.phase = 'open';
@@ -514,7 +515,7 @@ export function reduce(room, action, now) {
 
       s.current.phase = 'reveal';
       s.current.outcome = 'wrong';
-      s.current.awarded = -delta;
+      s.current.awarded = -penalty;
       s.current.deadline = null;
       s.pickerId = nextPicker(s, s.pickerId);
       markDone(s, null);
@@ -545,9 +546,47 @@ export function reduce(room, action, now) {
       if (room.status !== 'playing') return undefined;
       const cur = room.current;
       if (!cur || cur.phase !== 'answering' || !cur.deadline || now < cur.deadline) return undefined;
+      const bpid = cur.buzzedBy && s.players[cur.buzzedBy] ? cur.buzzedBy : null;
+      if (!bpid) return undefined;
+      const q = resolveQuestion(room);
+      if (!q) return undefined;
+      const p = s.players[bpid];
+      const penalty = q.value; // штраф всегда полная цена вопроса
+      const text = String(action.text || '').trim().slice(0, 80);
+      // Если игрок начал писать — телефон присылает набранный текст, и он проверяется как ответ.
+      const answered = !q.isBonus && text.length > 0;
+
+      if (answered && checkAnswer(text, q)) {
+        const award = cur.hintUsed ? Math.round(q.value * 0.5) : q.value;
+        p.score = (p.score || 0) + award;
+        s.current.phase = 'reveal';
+        s.current.outcome = 'correct';
+        s.current.awarded = award;
+        s.current.lastAnswer = text;
+        s.current.deadline = null;
+        s.pickerId = bpid;
+        markDone(s, bpid);
+        return s;
+      }
+
+      // Молчание или неверный текст — штраф, игрок выбывает из вопроса, остальные могут нажать.
+      p.score = (p.score || 0) - penalty;
+      s.current.wrong = s.current.wrong || {};
+      s.current.wrong[bpid] = true;
+      s.current.lastAnswer = answered ? text : '';
+      s.lastResult = { pid: bpid, name: p.name, avatar: p.avatar, delta: -penalty, text: answered ? text : 'Время вышло', at: now };
+
+      if (anyEligible(s)) {
+        s.current.phase = 'open';
+        s.current.buzzedBy = null;
+        s.current.deadline = null;
+        s.current.hintUsed = false;
+        return s;
+      }
+
       s.current.phase = 'reveal';
-      s.current.outcome = 'timeout';
-      s.current.awarded = 0;
+      s.current.outcome = answered ? 'wrong' : 'timeout';
+      s.current.awarded = -penalty;
       s.current.deadline = null;
       s.pickerId = nextPicker(s, s.pickerId);
       markDone(s, null);
