@@ -3,13 +3,13 @@
 //   #/host/CODE — экран игры
 //   #/play/CODE — телефон игрока
 
-import { CATEGORIES, VALUES } from './questions.js';
+import { VALUES } from './questions.js';
 import { AVATAR_LIST, EMOTIONS, avatarHtml, avatarName, rankEmotions, resolveAvatar, DEFAULT_AVATAR } from './avatars.js';
 import { play, getVolume, setVolume } from './sound.js';
 import { createStore } from './store.js';
 import {
   reduce, initialRoom, resolveQuestion, playersList, majority, cellKey, curKey,
-  BONUS_VALUE, ANSWER_MS, ANSWER_OPTIONS, gameSettings, isHost,
+  BONUS_VALUE, ANSWER_MS, ANSWER_OPTIONS, gameSettings, isHost, categoriesFor,
 } from './engine.js';
 
 const appEl = document.getElementById('app');
@@ -157,6 +157,7 @@ function settingsHtml() {
   } else if (tab === 'rules') {
     const hostOk = isHost(room, pid);
     const canEdit = !!room && room.status !== 'finished' && hostOk;
+    const canTest = canEdit && room.status === 'lobby';
     const st = gameSettings(room);
     let note = 'Условия игры можно менять, когда комната открыта и игра ещё не закончена.';
     if (canEdit) note = 'Менять можно в любой момент, даже во время игры. Новое время сразу применяется: к текущему вопросу — если на нём ещё никто не отвечает или идёт отсчёт, и ко всем следующим. Время и подсказки меняются только с экрана игры (компьютер или ТВ).';
@@ -166,6 +167,9 @@ function settingsHtml() {
       <div class="seg">${ANSWER_OPTIONS.map((v) => `<button class="seg-btn ${st.answerMs === v ? 'on' : ''}" data-act="set-answer-ms" data-v="${v}" ${canEdit ? '' : 'disabled'}>${v / 1000} сек</button>`).join('')}</div>
       <div class="set-row"><span>Подсказка «−50%»</span><b>${st.hints ? 'Включена' : 'Выключена'}</b></div>
       <div class="seg"><button class="seg-btn ${st.hints ? 'on' : ''}" data-act="set-hints" data-v="1" ${canEdit ? '' : 'disabled'}>Вкл</button><button class="seg-btn ${!st.hints ? 'on' : ''}" data-act="set-hints" data-v="0" ${canEdit ? '' : 'disabled'}>Выкл</button></div>
+      <div class="set-row"><span>Тестовый режим</span><b>${st.test ? 'Включён' : 'Выключен'}</b></div>
+      <div class="seg"><button class="seg-btn ${!st.test ? 'on' : ''}" data-act="set-test" data-v="0" ${canTest ? '' : 'disabled'}>Выкл</button><button class="seg-btn ${st.test ? 'on' : ''}" data-act="set-test" data-v="1" ${canTest ? '' : 'disabled'}>Вкл</button></div>
+      <div class="set-hint">${st.test ? 'Тестовый режим включён: вопросы очень простые, для проверки.' : 'Тестовый режим включает очень простые вопросы для проверки. Переключать можно только до начала игры.'}</div>
       <div class="set-hint">${note}</div>
     </div>`;
   } else {
@@ -484,13 +488,14 @@ function hostStatusHtml() {
 }
 
 function boardHtml() {
+  const cats = categoriesFor(room);
   let html = '<div class="board">';
-  for (let c = 0; c < CATEGORIES.length; c++) {
-    const cat = CATEGORIES[c];
+  for (let c = 0; c < cats.length; c++) {
+    const cat = cats[c];
     html += `<div class="b-cat"><span class="b-cat-emoji">${cat.emoji}</span><span class="b-cat-name">${esc(cat.name)}</span></div>`;
   }
   for (let r = 0; r < VALUES.length; r++) {
-    for (let c = 0; c < CATEGORIES.length; c++) {
+    for (let c = 0; c < cats.length; c++) {
       const val = VALUES[r];
       const done = room.cells?.[cellKey(c, r)];
       if (done) {
@@ -812,9 +817,10 @@ function pickOrWaitHtml(me) {
       ${canPass ? '<button class="btn btn-ghost btn-sm" data-act="pass">Пропустить ход</button>' : ''}
     </div>`;
   }
+  const cats = categoriesFor(room);
   return `<h2 class="p-title">🎯 Твой ход!</h2>
     <p class="sub">Выбери категорию и цену вопроса.</p>
-    ${CATEGORIES.map((cat, ci) => `<div class="cat-block">
+    ${cats.map((cat, ci) => `<div class="cat-block">
       <div class="cat-title">${cat.emoji} ${esc(cat.name)}</div>
       <div class="cat-vals">${VALUES.map((v, ri) => {
         const done = room.cells?.[cellKey(ci, ri)];
@@ -1074,11 +1080,15 @@ async function handleClick(el) {
       break;
     case 'set-answer-ms':
       if (!room) break;
-      await dispatch({ type: 'SET_SETTINGS', pid, answerMs: Number(el.dataset.v), hints: gameSettings(room).hints });
+      await dispatch({ type: 'SET_SETTINGS', pid, answerMs: Number(el.dataset.v), hints: gameSettings(room).hints, test: gameSettings(room).test });
       break;
     case 'set-hints':
       if (!room) break;
-      await dispatch({ type: 'SET_SETTINGS', pid, answerMs: gameSettings(room).answerMs, hints: el.dataset.v === '1' });
+      await dispatch({ type: 'SET_SETTINGS', pid, answerMs: gameSettings(room).answerMs, hints: el.dataset.v === '1', test: gameSettings(room).test });
+      break;
+    case 'set-test':
+      if (!room) break;
+      await dispatch({ type: 'SET_SETTINGS', pid, answerMs: gameSettings(room).answerMs, hints: gameSettings(room).hints, test: el.dataset.v === '1' });
       break;
     case 'test-sound':
       play('correct');

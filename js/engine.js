@@ -3,13 +3,13 @@
 // Состояние комнаты целиком лежит в Realtime Database, поэтому каждый ход —
 // это транзакция над комнатой: кто первый записал (например, нажал «ЗНАЮ!»), тот и выиграл.
 
-import { CATEGORIES, VALUES } from './questions.js';
+import { CATEGORIES, TEST_CATEGORIES, VALUES } from './questions.js';
 
 export { VALUES };
 export const BONUS_VALUE = 500; // цена секретного вопроса от игрока
 export const ANSWER_MS = 25000; // сколько секунд даётся на ответ после нажатия
 export const ANSWER_OPTIONS = [15000, 25000, 45000, 60000]; // варианты времени на ответ в настройках
-const DEFAULT_SETTINGS = { answerMs: ANSWER_MS, hints: true };
+const DEFAULT_SETTINGS = { answerMs: ANSWER_MS, hints: true, test: false };
 const MIN_ANSWER_MS = 3000; // если хост сильно сократил время, пока игрок уже отвечает, остаётся хотя бы 3 секунды
 
 // ---------- Текст и числа ----------
@@ -181,7 +181,13 @@ export function gameSettings(room) {
   return {
     answerMs: ANSWER_OPTIONS.includes(Number(st.answerMs)) ? Number(st.answerMs) : DEFAULT_SETTINGS.answerMs,
     hints: st.hints !== false,
+    test: st.test === true,
   };
+}
+
+// Вопросы игры: обычные или простые, если включён тестовый режим.
+export function categoriesFor(room) {
+  return gameSettings(room).test ? TEST_CATEGORIES : CATEGORIES;
 }
 
 // Игроки в порядке входа (без массива — чтобы RTDB не терял данные).
@@ -232,7 +238,7 @@ export function resolveQuestion(room) {
       short: '🔒 Секретный вопрос',
     };
   }
-  const cat = CATEGORIES[cur.cat];
+  const cat = categoriesFor(room)[cur.cat];
   const q = cat?.questions?.[cur.row];
   if (!q) return null;
   return {
@@ -282,7 +288,8 @@ function markDone(s, wonPid) {
 }
 
 export function boardComplete(room) {
-  for (let c = 0; c < CATEGORIES.length; c++) {
+  const cats = categoriesFor(room);
+  for (let c = 0; c < cats.length; c++) {
     for (let r = 0; r < VALUES.length; r++) {
       if (!room.cells?.[cellKey(c, r)]) return false;
     }
@@ -380,7 +387,10 @@ export function reduce(room, action, now) {
       if (!isHost(room, pid)) return undefined; // время меняет только экран игры
       const answerMs = Number(action.answerMs);
       if (!ANSWER_OPTIONS.includes(answerMs)) return undefined;
-      s.settings = { answerMs, hints: action.hints !== false };
+      const test = action.test === true;
+      // Тестовый режим можно переключить только до начала игры, чтобы не подменить вопросы на ходу.
+      if (test !== gameSettings(room).test && room.status !== 'lobby') return undefined;
+      s.settings = { answerMs, hints: action.hints !== false, test };
       // Если кто-то уже отвечает — пересчитываем таймер: прошедшее время остаётся, остаток берётся из нового лимита.
       const cur = s.current;
       if (cur && cur.phase === 'answering' && cur.deadline) {
@@ -428,7 +438,7 @@ export function reduce(room, action, now) {
 
       const cat = Number(action.cat);
       const row = Number(action.row);
-      if (!Number.isInteger(cat) || cat < 0 || cat >= CATEGORIES.length) return undefined;
+      if (!Number.isInteger(cat) || cat < 0 || cat >= categoriesFor(room).length) return undefined;
       if (!Number.isInteger(row) || row < 0 || row >= VALUES.length) return undefined;
       if (s.cells?.[cellKey(cat, row)]) return undefined;
       s.current = { type: 'cell', cat, row, phase: 'open', buzzedBy: null, wrong: {}, hintUsed: false, deadline: null, lastAnswer: '', outcome: null, awarded: 0 };
