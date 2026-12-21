@@ -230,7 +230,7 @@ function settingsHtml() {
       <div class="seg"><button class="seg-btn ${st.hints ? 'on' : ''}" data-act="set-hints" data-v="1" ${canEdit ? '' : 'disabled'}>Вкл</button><button class="seg-btn ${!st.hints ? 'on' : ''}" data-act="set-hints" data-v="0" ${canEdit ? '' : 'disabled'}>Выкл</button></div>
       <div class="set-row"><span>Тестовый режим</span><b>${st.test ? 'Включён' : 'Выключен'}</b></div>
       <div class="seg"><button class="seg-btn ${!st.test ? 'on' : ''}" data-act="set-test" data-v="0" ${canTest ? '' : 'disabled'}>Выкл</button><button class="seg-btn ${st.test ? 'on' : ''}" data-act="set-test" data-v="1" ${canTest ? '' : 'disabled'}>Вкл</button></div>
-      <div class="set-hint">${st.test ? 'Тестовый режим включён: вопросы очень простые, для проверки.' : 'Тестовый режим включает очень простые вопросы для проверки.'} Переключать можно в любой момент; во время игры спросим подтверждение.</div>
+      <div class="set-hint">${st.test ? 'Тестовый режим включён: все вопросы другие и очень простые — для проверки без спойлеров.' : 'Тестовый режим включает другие очень простые вопросы для проверки без спойлеров.'} Переключать можно в любой момент; во время игры спросим подтверждение.</div>
       <div class="set-hint">${note}</div>
     </div>`;
   } else {
@@ -430,7 +430,7 @@ function renderLanding() {
         <div><b>+</b> верный ответ приносит цену вопроса</div>
         <div><b>−</b> неверный — снимает ту же сумму</div>
         <div><b>💡</b> подсказка уменьшает приз вдвое, штраф прежний</div>
-        <div><b>🙈</b> «сдаться» открывает ответ без штрафа</div>
+        <div><b>🙈</b> «сдаться» (пока никто не нажал «ЗНАЮ!») открывает ответ без штрафа</div>
         <div><b>🔒</b> секретный вопрос от игрока стоит ${BONUS_VALUE}</div>
         <div><b>👑</b> ведущий — первый зашедший игрок: он начинает и заканчивает игру</div>
       </div>
@@ -665,9 +665,17 @@ function playersStripHtml() {
   const list = [...playersList(room)].sort((a, b) => (b.score || 0) - (a.score || 0));
   if (!list.length) return `<div class="players-strip"><span class="muted">Пока нет игроков</span></div>`;
   const picker = room.status === 'playing' && !room.current ? room.pickerId : null;
-  return `<div class="players-strip">${list.map((p, i) => `<div class="pl-chip ${p.id === picker ? 'is-picker' : ''} ${p.id === room.current?.buzzedBy ? 'is-buzzed' : ''}">
+  return `<div class="players-strip ${plSizeClass(list.length)}" data-n="${list.length}">${list.map((p, i) => `<div class="pl-chip ${p.id === picker ? 'is-picker' : ''} ${p.id === room.current?.buzzedBy ? 'is-buzzed' : ''}">
     <span class="pl-rank">${i + 1}</span>${avatarHtml(p.avatar, currentEmotion(p.id))}<span class="pl-name">${esc(p.name)}</span><span class="pl-score">${p.score || 0}</span>
   </div>`).join('')}</div>`;
+}
+
+// Размер иконок в полосе игроков: чем больше игроков, тем они меньше.
+function plSizeClass(n) {
+  if (n <= 3) return 'sz-lg';
+  if (n <= 6) return 'sz-md';
+  if (n <= 9) return 'sz-sm';
+  return 'sz-xs';
 }
 
 // Снежинки над кнопкой реванша: по одной на каждого игрока в комнате.
@@ -691,7 +699,9 @@ function hostFinalHtml() {
   const winner = list[0];
   const emos = rankEmotions(list.length);
   const leader = room.players?.[room.leaderId];
-  return `<div class="host final-screen">
+  const many = list.length > 8;
+  const listCls = `final-list${many ? ' cols-2 dense' : list.length > 6 ? ' dense' : ''}`;
+  return `<div class="host final-screen${many ? ' many' : ''}">
     <div class="final-head">🎉 Игра окончена! 🎉</div>
     ${winner ? `<div class="final-winner">
       <div class="final-crown">👑</div>
@@ -699,7 +709,7 @@ function hostFinalHtml() {
       <div class="final-wname">${esc(winner.name)}</div>
       <div class="final-wscore">${winner.score || 0} очков</div>
     </div>` : ''}
-    <div class="final-list">${list.map((p, i) => `<div class="final-row ${i === 0 ? 'first' : ''}">
+    <div class="${listCls}">${list.map((p, i) => `<div class="final-row ${i === 0 ? 'first' : ''}">
       <span class="final-place">${['🥇', '🥈', '🥉'][i] || (i + 1) + '.'}</span>
       ${avatarHtml(p.avatar, emos[i])}
       <span class="final-name">${esc(p.name)}${p.id === room.leaderId ? ' <span class="role-tag">👑 Ведущий</span>' : ''}</span>
@@ -1009,8 +1019,9 @@ function questionHtml(cur, me) {
       }
       const hintBtn = q.hint && !cur.hintUsed && gameSettings(room).hints ? `<button class="btn btn-soft btn-sm" data-act="hint">💡 Подсказка (−50%)</button>` : '';
       const hintBox = cur.hintUsed && q.hint ? `<div class="hint-box">💡 ${esc(q.hint)}<div class="hint-note">Приз за этот вопрос уменьшен вдвое, штраф — полная цена</div></div>` : '';
+      // «ЗНАЮ!» уже нажато: сдаться нельзя, ошибка или молчание дают штраф.
       body = `<div class="you-answer">${timer}${fields}${hintBox}
-        <div class="row gap wrap"><button class="btn btn-ghost btn-sm" data-act="giveup">🙈 Сдаться</button>${hintBtn}</div>
+        ${hintBtn ? `<div class="row gap wrap">${hintBtn}</div>` : ''}
       </div>`;
     } else {
       const b = room.players?.[cur.buzzedBy];
@@ -1050,6 +1061,7 @@ function phoneFinalHtml(me) {
   const amLeader = isLeader(room, pid);
   const iStay = !!room.stay?.[pid];
   const n = playersList(room).length;
+  const listCls = `final-list${n > 8 ? ' dense' : ''}`;
   let actions = '';
   if (amLeader) {
     actions = `<div class="final-actions">
@@ -1072,7 +1084,7 @@ function phoneFinalHtml(me) {
       <div class="final-emoji">🎉</div>
       <h2>Игра окончена!</h2>
       ${winner ? `<div class="final-winner-line">${avatarHtml(winner.avatar, 'star', 'xl')}<span>Победитель: <b>${esc(winner.name)}</b> · ${winner.score || 0} очков</span></div>` : ''}
-      <div class="final-list">${list.map((p, i) => `<div class="final-row ${p.id === pid ? 'me' : ''} ${i === 0 ? 'first' : ''}">
+      <div class="${listCls}">${list.map((p, i) => `<div class="final-row ${p.id === pid ? 'me' : ''} ${i === 0 ? 'first' : ''}">
         <span class="final-place">${i + 1}</span>
         ${avatarHtml(p.avatar, emos[i])}
         <span class="final-name">${esc(p.name)}${p.id === pid ? ' <i>ты</i>' : ''}${p.id === room.leaderId ? ' <span class="role-tag">👑</span>' : ''}</span>
@@ -1311,7 +1323,7 @@ async function handleClick(el) {
       await dispatch({ type: 'HINT', pid });
       break;
     case 'giveup':
-      if (!confirm('Точно сдаться? Покажем ответ, очки не изменятся.')) break;
+      if (!confirm('Пропустить вопрос и открыть ответ? Очки не изменятся.')) break;
       await dispatch({ type: 'GIVEUP', pid });
       break;
     case 'answer-option':

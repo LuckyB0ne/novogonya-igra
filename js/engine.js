@@ -7,7 +7,7 @@ import { CATEGORIES, TEST_CATEGORIES, VALUES } from './questions.js';
 
 export { VALUES };
 export const BONUS_VALUE = 500; // цена секретного вопроса от игрока
-export const MAX_PLAYERS = 8; // больше игроков в комнату не помещается (остальные заходят зрителями)
+export const MAX_PLAYERS = 12; // больше игроков в комнату не помещается (остальные заходят зрителями)
 export const ANSWER_MS = 25000; // сколько секунд даётся на ответ после нажатия
 export const ANSWER_OPTIONS = [15000, 25000, 45000, 60000]; // варианты времени на ответ в настройках
 const DEFAULT_SETTINGS = { answerMs: ANSWER_MS, hints: true, test: false };
@@ -627,13 +627,10 @@ export function reduce(room, action, now) {
       if (room.status !== 'playing') return undefined;
       const cur = room.current;
       if (!cur || !room.players?.[pid]) return undefined;
-      if (cur.phase === 'open') {
-        if (pid !== room.pickerId) return undefined; // в открытом вопросе сдаётся тот, кто выбирал
-      } else if (cur.phase === 'answering') {
-        if (cur.buzzedBy !== pid) return undefined; // или тот, кто нажал кнопку
-      } else {
-        return undefined;
-      }
+      // Сдаться можно только пока никто не нажал «ЗНАЮ!»: после нажатия
+      // ответ уже идёт по таймеру, и промедление или ошибка дают штраф.
+      if (cur.phase !== 'open') return undefined;
+      if (pid !== room.pickerId) return undefined; // в открытом вопросе сдаётся тот, кто выбирал
       s.current.phase = 'reveal';
       s.current.outcome = 'giveup';
       s.current.awarded = 0;
