@@ -267,14 +267,17 @@ function anyEligible(room) {
   });
 }
 
+// Отмечает вопрос сыгранным. Поле done обязательно: Realtime Database удаляет
+// пустые объекты и значения null, а без флага { won: null } превращалось бы в пустоту
+// и вопрос снова открывался для выбора.
 function markDone(s, wonPid) {
   const cur = s.current;
   if (cur.type === 'bonus') {
     s.usedBonus = s.usedBonus || {};
-    s.usedBonus[cur.bonusOwner] = { won: wonPid || null };
+    s.usedBonus[cur.bonusOwner] = { done: true, won: wonPid || null };
   } else {
     s.cells = s.cells || {};
-    s.cells[cellKey(cur.cat, cur.row)] = { won: wonPid || null };
+    s.cells[cellKey(cur.cat, cur.row)] = { done: true, won: wonPid || null };
   }
 }
 
@@ -418,7 +421,7 @@ export function reduce(room, action, now) {
         const owner = action.bonusOwner;
         if (!s.bonus?.[owner] || s.usedBonus?.[owner]) return undefined;
         s.usedBonus = s.usedBonus || {};
-        s.usedBonus[owner] = { won: null };
+        s.usedBonus[owner] = { done: true, won: null };
         s.current = { type: 'bonus', bonusOwner: owner, phase: 'open', buzzedBy: null, wrong: {}, hintUsed: false, deadline: null, lastAnswer: '', outcome: null, awarded: 0 };
         return s;
       }
