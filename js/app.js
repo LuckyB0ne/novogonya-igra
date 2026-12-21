@@ -1135,6 +1135,7 @@ async function handleClick(el) {
       await dispatch({ type: 'PICK', pid, bonusOwner: el.dataset.owner });
       break;
     case 'pass':
+      if (!confirm('Точно передать ход другому игроку?')) break;
       await dispatch({ type: 'PASS_TURN', pid });
       break;
     case 'buzz': {
@@ -1151,6 +1152,7 @@ async function handleClick(el) {
       await dispatch({ type: 'HINT', pid });
       break;
     case 'giveup':
+      if (!confirm('Точно сдаться? Покажем ответ, очки не изменятся.')) break;
       await dispatch({ type: 'GIVEUP', pid });
       break;
     case 'answer-option':
