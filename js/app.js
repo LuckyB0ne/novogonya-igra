@@ -928,15 +928,14 @@ function pickOrWaitHtml(me) {
   const isPicker = room.pickerId === pid;
   if (!isPicker) {
     const p = room.players?.[room.pickerId];
-    const canPass = playersList(room).length > 1;
     return `<div class="wait-card">
       ${avatarHtml(p?.avatar || DEFAULT_AVATAR, 'neutral', 'xxl')}
       <h2>${esc(p?.name || 'Кто-то')} выбирает вопрос</h2>
       <p class="sub">Смотри на большой экран. Скоро начнётся вопрос — держи палец на кнопке «ЗНАЮ!».</p>
-      ${canPass ? '<button class="btn btn-ghost btn-sm" data-act="pass">Пропустить ход</button>' : ''}
     </div>`;
   }
   const cats = categoriesFor(room);
+  const canPass = playersList(room).length > 1;
   return `<h2 class="p-title">🎯 Твой ход!</h2>
     <p class="sub">Выбери категорию и цену вопроса.</p>
     ${cats.map((cat, ci) => `<div class="cat-block">
@@ -950,7 +949,8 @@ function pickOrWaitHtml(me) {
         return `<button class="val-btn" data-act="pick" data-cat="${ci}" data-row="${ri}">${v}</button>`;
       }).join('')}</div>
     </div>`).join('')}
-    ${bonusPickHtml()}`;
+    ${bonusPickHtml()}
+    ${canPass ? '<div class="vote-zone"><button class="btn btn-ghost btn-sm" data-act="pass">Пропустить ход</button></div>' : ''}`;
 }
 
 function bonusPickHtml() {
