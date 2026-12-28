@@ -736,6 +736,7 @@ export function reduce(room, action, now) {
     case 'PASS_TURN': {
       if (room.status !== 'playing' || !room.players?.[pid]) return undefined;
       if (room.current || playersList(room).length < 2) return undefined;
+      if (pid !== room.pickerId) return undefined; // передать ход может только тот, чей сейчас ход
       s.pickerId = nextPicker(s, s.pickerId);
       s.lastResult = null;
       return s;
